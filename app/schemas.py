@@ -1,0 +1,72 @@
+"""接口的请求 / 响应格式。
+
+Field 里的约束由 FastAPI 自动校验，不合法直接返回 422，不用自己写判断。
+"""
+
+from pydantic import BaseModel, Field
+
+
+class RetrieveIn(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500, description="用户的问题")
+    top_k: int = Field(3, ge=1, le=10, description="返回最相关的几块")
+
+
+class ChunkHit(BaseModel):
+    """一条检索结果。score 越大越相关。"""
+
+    id: int
+    doc_name: str
+    section: str
+    content: str
+    score: float
+
+
+class RetrieveOut(BaseModel):
+    question: str
+    hits: list[ChunkHit]
+
+
+class ChatIn(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500, description="用户的问题")
+    top_k: int = Field(3, ge=1, le=10, description="检索几块资料给模型看")
+
+
+class Citation(BaseModel):
+    """这条结论出自哪份文档的哪一节。"""
+
+    doc_name: str
+    section: str
+
+
+class ChatOut(BaseModel):
+    """回答结果。
+
+    intent 告诉你走了哪条路：knowledge 是查了资料的，
+    chitchat / logistics 是固定话术（没检索、没引用）。
+
+    answered=False 就是「拒答」：宁可说不知道，也不能编一条不存在的政策。
+    拒答时 reason 说明原因，hits 照样把检索到的资料给出来，方便排查。
+    """
+
+    question: str
+    intent: str = Field(description="chitchat / logistics / knowledge")
+    answered: bool
+    answer: str | None = None
+    reason: str | None = None
+    citations: list[Citation] = Field(default_factory=list)
+    hits: list[ChunkHit] = Field(default_factory=list)
+
+
+def to_hit(chunk, score: float) -> ChunkHit:
+    """把数据库里的一块 + 分数，转成接口返回格式。
+
+    不写 chunk 的类型注解：这里只用到它的四个字段，
+    以后换个存储方式，这个函数照样能用。
+    """
+    return ChunkHit(
+        id=chunk.id,
+        doc_name=chunk.doc_name,
+        section=chunk.section,
+        content=chunk.content,
+        score=round(score, 4),
+    )

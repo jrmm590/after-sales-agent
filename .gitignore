@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+
+# 密码只放本地，绝不进 git
+.env
+
+.idea/
+.vscode/

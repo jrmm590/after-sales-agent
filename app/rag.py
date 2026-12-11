@@ -1,0 +1,117 @@
+"""RAG 编排：意图识别 → 宽召回 → 重排 → 拼资料 → 调模型 → 校验引用。
+
+整条链路：
+
+1. 先分意图。闲聊和订单流程类不需要查资料，直接回固定话术
+2. 剩下的走 RAG：BM25 宽召回 → 模型重排挑出最相关的几块 → 回答，过三道拒答关
+
+三道关是防模型编答案的核心，面试官问「你的 RAG 怎么防止模型编答案」就答这个：
+1. 重排后一块都不相关 → 直接拒答，回答模型根本不参与
+2. 模型自己说「资料不够」→ 拒答
+3. 模型引用的章节不在重排结果里 → 视为没依据，拒答
+
+第 3 关是关键：模型很会写「看起来像引用」的东西，
+必须拿重排结果去对一遍，对不上就不认。
+"""
+
+import logging
+
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import intent, rerank, retrieval
+from app.config import get_settings
+from app.llm import build_messages, get_structured_model
+from app.models import KbChunk
+from app.schemas import ChatOut, Citation, to_hit
+
+logger = logging.getLogger(__name__)
+
+
+class AnswerDraft(BaseModel):
+    """模型必须按这个形状回答（LangChain 结构化输出保证的）。"""
+
+    answer: str = Field(description="给用户的回答；资料不够时留空字符串")
+    cited_sections: list[str] = Field(description="引用的章节名，必须来自资料")
+    sufficient: bool = Field(description="资料够不够回答这个问题")
+
+
+def _format_context(hits: list[tuple[KbChunk, float]]) -> str:
+    """把检索结果拼成喂给模型的【资料】。章节名用【】包住，方便模型照抄引用。"""
+    return "\n\n".join(f"【{chunk.section}】\n{chunk.content}" for chunk, _ in hits)
+
+
+async def answer(db: AsyncSession, question: str, top_k: int = 3) -> ChatOut:
+    # 第一步：分意图。闲聊和订单流程类不查资料，省下检索和资料 token
+    kind = await intent.classify(question)
+    logger.info("意图=%s：%s", kind, question)
+
+    if kind in intent.REPLIES:
+        return ChatOut(
+            question=question, intent=kind, answered=True, answer=intent.REPLIES[kind]
+        )
+
+    settings = get_settings()
+    # 宽召回：候选给够，重排才有东西可挑。
+    # drop_zero=False 是必须的，0 分的块也要留着，理由见 rerank.py
+    candidates = await retrieval.search(
+        db, question, top_k=settings.kb_recall_k, drop_zero=False
+    )
+    if not candidates:
+        logger.info("拒答（知识库是空的）：%s", question)
+        return ChatOut(
+            question=question,
+            intent=kind,
+            answered=False,
+            reason="知识库里没有找到相关政策",
+        )
+
+    if settings.rerank_enabled:
+        hits = await rerank.rerank(question, candidates, top_k)
+    else:
+        hits = candidates[:top_k]
+
+    hit_schemas = [to_hit(chunk, score) for chunk, score in hits]
+
+    # 第一关：重排后一块都不相关，不调回答模型
+    if not hits:
+        logger.info("拒答（重排后没有相关资料）：%s", question)
+        return ChatOut(
+            question=question,
+            intent=kind,
+            answered=False,
+            reason="知识库里没有找到相关政策",
+        )
+
+    # 没配 key 的话这里会抛 LLMNotConfigured，由 api.py 翻译成 503
+    draft: AnswerDraft = await get_structured_model(AnswerDraft).ainvoke(
+        build_messages(question, _format_context(hits))
+    )
+
+    # 第三关：模型引用的章节必须真的在检索结果里
+    valid_sections = {chunk.section for chunk, _ in hits}
+    fake = [s for s in draft.cited_sections if s not in valid_sections]
+    if fake:
+        logger.warning("模型引用了资料里没有的章节，已丢弃：%s", fake)
+
+    cited = [chunk for chunk, _ in hits if chunk.section in set(draft.cited_sections)]
+
+    # 第二关 + 第三关的兜底：模型自己说不够，或者一个能对上的引用都没有
+    if not draft.sufficient or not cited or not draft.answer.strip():
+        logger.info("拒答（资料不足）：%s", question)
+        return ChatOut(
+            question=question,
+            intent=kind,
+            answered=False,
+            reason="资料不足以回答这个问题",
+            hits=hit_schemas,
+        )
+
+    return ChatOut(
+        question=question,
+        intent=kind,
+        answered=True,
+        answer=draft.answer.strip(),
+        citations=[Citation(doc_name=c.doc_name, section=c.section) for c in cited],
+        hits=hit_schemas,
+    )
