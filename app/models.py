@@ -63,7 +63,7 @@ class Order(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
-        comment="待发货 / 已发货 / 已签收 / 退款中 / 已退款",
+        comment="待发货 / 已发货 / 已签收 / 退款申请中 / 退款中 / 已退款",
     )
     carrier: Mapped[str | None] = mapped_column(
         String(50), comment="快递公司，未发货为 NULL"
@@ -77,3 +77,45 @@ class Order(Base, TimestampMixin):
     signed_at: Mapped[datetime | None] = mapped_column(
         DateTime, comment="签收时间，未签收为 NULL"
     )
+
+
+class RefundRequest(Base, TimestampMixin):
+    """退款申请。
+
+    状态机分两段，模型只碰得到第一段：
+
+        已签收 ──apply_refund（模型能调）──→ 退款申请中 + 一条 pending 申请
+        退款申请中 ──/api/refund/confirm（模型调不到）──→ 退款中 + 申请变 approved
+
+    为什么确认不交给模型：模型判断「用户确认过了」靠的是对话历史，
+    历史一旦被截断或压缩，判断错了就是资损。写操作的最后一哆嗦不该经过模型。
+    """
+
+    __tablename__ = "refund_requests"
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True, comment="主键"
+    )
+    order_id: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="关联订单号"
+    )
+    amount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), nullable=False, comment="退款金额"
+    )
+    reason: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", comment="退款原因"
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", comment="pending / approved / rejected"
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="用户确认时间"
+    )
+
+    # 按订单号查待确认的申请是高频操作
+    __table_args__ = (Index("ix_refund_requests_order", "order_id"),)
+
+    @property
+    def request_no(self) -> str:
+        """给人看的申请单号。不单独存一列——它就是主键，存了反而有两份真相。"""
+        return f"R{self.id:04d}"

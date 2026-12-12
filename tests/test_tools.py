@@ -163,3 +163,27 @@ async def test_写工具不重试():
 
     assert calls["n"] == 1, "写工具绝不能自动重试"
     assert result.startswith("错误：")
+
+
+# ---- apply_refund ----
+
+async def test_apply_refund_不在可重试名单里():
+    """它会建申请、改订单状态，是写工具。"""
+    assert "apply_refund" not in tools.RETRYABLE
+    assert "query_order" in tools.RETRYABLE
+
+
+async def test_apply_refund_把业务结果原样交给模型(monkeypatch):
+    """业务上不能退不是「错误」，是正常结果，别包装成「错误：」。"""
+
+    async def fake_create(db, order_id, reason=""):
+        return tools.refund.RefundOutcome(
+            True, "已为订单 A1001 发起退款申请（单号 R0001）", "R0001"
+        )
+
+    monkeypatch.setattr(tools.refund, "create_request", fake_create)
+    table = tools.build_tools(FakeDB())
+    result = await table["apply_refund"].ainvoke({"order_id": "A1001"})
+
+    assert not result.startswith("错误：")
+    assert "R0001" in result

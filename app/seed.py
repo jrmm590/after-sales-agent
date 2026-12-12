@@ -3,7 +3,8 @@
     uv run python -m app.seed
 
 订单数据是演示用的假数据，跟真实用户无关。
-已经存在的订单号会跳过，所以重复跑不会插出重复订单。
+已存在的订单会**重置回演示状态**——所以试过退款之后跑一遍，
+A1001 就又变回「已签收、可以退」了，方便反复演示。
 """
 
 import asyncio
@@ -11,10 +12,10 @@ import logging
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.db import Base, SessionLocal, engine
-from app.models import Order
+from app.models import Order, RefundRequest
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,15 +73,20 @@ async def main() -> None:
         await conn.run_sync(Base.metadata.create_all)
 
     async with SessionLocal() as db:
+        # 退款申请是演示订单的附属数据，一起清掉，不然重置后的订单还挂着旧申请
+        await db.execute(delete(RefundRequest))
+
         for data in ORDERS:
-            exists = await db.scalar(
+            existing = await db.scalar(
                 select(Order).where(Order.order_id == data["order_id"])
             )
-            if exists:
-                logging.info("%s 已存在，跳过", data["order_id"])
-                continue
-            db.add(Order(**data))
-            logging.info("%s 已写入：%s", data["order_id"], data["product"])
+            if existing:
+                for field, value in data.items():
+                    setattr(existing, field, value)
+                logging.info("%s 已重置", data["order_id"])
+            else:
+                db.add(Order(**data))
+                logging.info("%s 已写入：%s", data["order_id"], data["product"])
         await db.commit()
 
     await engine.dispose()

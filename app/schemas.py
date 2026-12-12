@@ -55,7 +55,7 @@ class ChatOut(BaseModel):
     """回答结果。
 
     intent 告诉你走了哪条路：knowledge 是查了资料的，
-    chitchat / logistics 是固定话术（没检索、没引用）。
+    chitchat 是固定话术（没检索、没引用），logistics 是走了工具调用。
 
     answered=False 就是「拒答」：宁可说不知道，也不能编一条不存在的政策。
     拒答时 reason 说明原因，hits 照样把检索到的资料给出来，方便排查。
@@ -83,3 +83,21 @@ def to_hit(chunk, score: float) -> ChunkHit:
         content=chunk.content,
         score=round(score, 4),
     )
+
+
+class RefundConfirmIn(BaseModel):
+    """确认退款。只传订单号——同一订单同一时间只会有一笔待确认的申请。"""
+
+    order_id: str = Field(..., min_length=1, max_length=32, description="订单号")
+
+
+class RefundConfirmOut(BaseModel):
+    """确认结果。
+
+    ok=False 不是系统故障，是「这笔没法确认」（没申请、已确认过、状态变了），
+    message 直接就能给用户看。
+    """
+
+    ok: bool
+    message: str
+    request_no: str | None = None

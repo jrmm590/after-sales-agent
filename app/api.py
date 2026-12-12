@@ -9,10 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import rag, retrieval
+from app import rag, refund, retrieval
 from app.db import get_db
 from app.llm import LLMNotConfigured
-from app.schemas import ChatIn, ChatOut, RetrieveIn, RetrieveOut, to_hit
+from app.schemas import (
+    ChatIn,
+    ChatOut,
+    RefundConfirmIn,
+    RefundConfirmOut,
+    RetrieveIn,
+    RetrieveOut,
+    to_hit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,3 +65,17 @@ async def chat(payload: ChatIn, db: AsyncSession = Depends(get_db)):
         raise HTTPException(
             status_code=502, detail="大模型调用失败，请稍后重试"
         ) from exc
+
+
+@router.post("/api/refund/confirm", response_model=RefundConfirmOut, tags=["退款"])
+async def confirm_refund(payload: RefundConfirmIn, db: AsyncSession = Depends(get_db)):
+    """用户确认退款。
+
+    这个接口模型调不到——它在工具表里没有对应工具。
+    写操作的最后一哆嗦交给前端按钮，不交给模型判断「用户是不是确认过了」，
+    因为模型判断靠的是对话历史，历史丢了就是资损。
+    """
+    outcome = await refund.confirm(db, payload.order_id)
+    return RefundConfirmOut(
+        ok=outcome.ok, message=outcome.message, request_no=outcome.request_no
+    )

@@ -19,12 +19,14 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import refund
 from app.models import Order
 
 logger = logging.getLogger(__name__)
 
 # 失败后允许自动重试一次的工具名。只有只读工具能进这里：
 # 重试写工具可能造成重复退款，所以写工具永远只试一次。
+# apply_refund 是写工具（它会建申请、改订单状态），所以不在里面。
 RETRYABLE = {"query_order"}
 
 
@@ -70,7 +72,19 @@ def build_tools(db: AsyncSession) -> dict[str, BaseTool]:
         logger.info("查到订单 %s：%s", order_id, order.status)
         return _format_order(order)
 
-    return {"query_order": query_order}
+    @tool
+    async def apply_refund(order_id: str, reason: str = "") -> str:
+        """为订单发起退款申请。
+
+        用户明确说要退货退款时调用。order_id 是订单号；reason 是退款原因，用户没说就留空。
+
+        注意：这个工具只发起申请，不会真的退款。真正的退款要用户自己到订单页点确认，
+        那一步模型碰不到。所以返回结果后不要跟用户说「已经退款了」。
+        """
+        outcome = await refund.create_request(db, order_id, reason)
+        return outcome.message
+
+    return {"query_order": query_order, "apply_refund": apply_refund}
 
 
 async def execute(name: str, args: dict, tool_table: dict[str, BaseTool]) -> str:
