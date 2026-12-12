@@ -2,8 +2,8 @@
 
 整条链路：
 
-1. 先分意图。闲聊和订单流程类不需要查资料，直接回固定话术
-2. 剩下的走 RAG：BM25 宽召回 → 模型重排挑出最相关的几块 → 回答，过三道拒答关
+1. 先分意图。闲聊不查资料，直接回固定话术；订单物流类交给工具调用循环；
+   剩下的走 RAG：BM25 宽召回 → 模型重排挑出最相关的几块 → 回答，过三道拒答关
 
 三道关是防模型编答案的核心，面试官问「你的 RAG 怎么防止模型编答案」就答这个：
 1. 重排后一块都不相关 → 直接拒答，回答模型根本不参与
@@ -19,11 +19,11 @@ import logging
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import intent, rerank, retrieval
+from app import agent, intent, rerank, retrieval
 from app.config import get_settings
 from app.llm import build_messages, get_structured_model
 from app.models import KbChunk
-from app.schemas import ChatOut, Citation, to_hit
+from app.schemas import ChatMessage, ChatOut, Citation, to_hit
 
 logger = logging.getLogger(__name__)
 
@@ -41,15 +41,25 @@ def _format_context(hits: list[tuple[KbChunk, float]]) -> str:
     return "\n\n".join(f"【{chunk.section}】\n{chunk.content}" for chunk, _ in hits)
 
 
-async def answer(db: AsyncSession, question: str, top_k: int = 3) -> ChatOut:
-    # 第一步：分意图。闲聊和订单流程类不查资料，省下检索和资料 token
-    kind = await intent.classify(question)
+async def answer(
+    db: AsyncSession,
+    question: str,
+    top_k: int = 3,
+    history: list[ChatMessage] | None = None,
+) -> ChatOut:
+    # 第一步：分意图。闲聊不查资料，省下检索和资料 token。
+    # history 也要给它：反问订单号之后用户只回一串数字，单看判不出意图
+    kind = await intent.classify(question, history)
     logger.info("意图=%s：%s", kind, question)
 
-    if kind in intent.REPLIES:
+    if kind == "chitchat":
         return ChatOut(
             question=question, intent=kind, answered=True, answer=intent.REPLIES[kind]
         )
+
+    if kind == "logistics":
+        # 订单物流类交给工具调用循环：能查订单就真去查，查不了它自己会引导用户
+        return await agent.run(db, question, history)
 
     settings = get_settings()
     # 宽召回：候选给够，重排才有东西可挑。

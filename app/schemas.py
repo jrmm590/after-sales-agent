@@ -3,6 +3,8 @@
 Field 里的约束由 FastAPI 自动校验，不合法直接返回 422，不用自己写判断。
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -26,9 +28,20 @@ class RetrieveOut(BaseModel):
     hits: list[ChunkHit]
 
 
+class ChatMessage(BaseModel):
+    """一轮历史对话。只留 user / assistant 两种角色，工具消息不进接口。"""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
 class ChatIn(BaseModel):
     question: str = Field(..., min_length=1, max_length=500, description="用户的问题")
     top_k: int = Field(3, ge=1, le=10, description="检索几块资料给模型看")
+    history: list[ChatMessage] = Field(
+        default_factory=list,
+        description="之前的对话，最新的在最后。查订单时必带，见 agent.py",
+    )
 
 
 class Citation(BaseModel):

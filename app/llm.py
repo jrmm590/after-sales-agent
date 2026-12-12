@@ -1,6 +1,8 @@
-"""大模型：整个项目只有这个文件 import langchain。
+"""大模型：整个项目只有这个文件 import 模型 SDK。
 
 换模型、换服务商（DeepSeek → 通义 → 本地 vLLM），只改这一个文件。
+工具定义用的是 LangChain 的通用协议（langchain_core.tools），跟服务商无关，
+所以 tools.py / agent.py 里 import 它不会把换模型这件事变复杂。
 
 为什么用 LangChain 而不是自己拼 HTTP：
 - ChatDeepSeek 把重试、超时、函数调用这些标准件都封好了
@@ -10,6 +12,7 @@
 from functools import lru_cache
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.tools import BaseTool
 from langchain_deepseek import ChatDeepSeek
 from pydantic import BaseModel
 
@@ -59,6 +62,14 @@ def get_structured_model(schema: type[BaseModel]):
     strict json_schema，所以走函数调用这条路最稳。
     """
     return get_chat_model().with_structured_output(schema, method="function_calling")
+
+
+def get_tool_model(tools: list[BaseTool]):
+    """返回一个「能调工具」的模型。
+
+    工具表每次请求都在变（要带上这次请求的 db 连接），所以不缓存。
+    """
+    return get_chat_model().bind_tools(tools)
 
 
 def build_messages(question: str, context: str) -> list[BaseMessage]:

@@ -18,10 +18,11 @@
 import logging
 from typing import Literal
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel
 
 from app.llm import LLMNotConfigured, get_structured_model
+from app.schemas import ChatMessage
 
 logger = logging.getLogger(__name__)
 
@@ -63,16 +64,27 @@ class Intent(BaseModel):
     intent: Literal["chitchat", "logistics", "knowledge"]
 
 
-async def classify(question: str) -> str:
+async def classify(question: str, history: list[ChatMessage] | None = None) -> str:
     """判断用户消息属于哪一类。
+
+    要带上历史：工具调用反问「请提供订单号」之后，用户很可能只回一个「1001」。
+    单看这串数字判不出它是订单号，得看上一轮问了什么。
 
     分类器挂了就按 knowledge 处理：宁可多查一次资料，
     也不能因为分类失败把用户的问题当闲聊放过去。
     """
-    try:
-        result: Intent = await get_structured_model(Intent).ainvoke(
-            [SystemMessage(INTENT_PROMPT), HumanMessage(question)]
+    messages: list = [SystemMessage(INTENT_PROMPT)]
+    # 只带最近两轮。带太多既费 token，也容易被无关的旧话题带偏
+    for turn in (history or [])[-4:]:
+        messages.append(
+            HumanMessage(turn.content)
+            if turn.role == "user"
+            else AIMessage(turn.content)
         )
+    messages.append(HumanMessage(question))
+
+    try:
+        result: Intent = await get_structured_model(Intent).ainvoke(messages)
         return result.intent
     except LLMNotConfigured:
         raise  # 没配 key 是「服务没准备好」，交给上层返回 503

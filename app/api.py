@@ -49,7 +49,7 @@ async def chat(payload: ChatIn, db: AsyncSession = Depends(get_db)):
     - 技术上调不通（没 key / 模型报错）→ 503 / 502
     """
     try:
-        return await rag.answer(db, payload.question, payload.top_k)
+        return await rag.answer(db, payload.question, payload.top_k, payload.history)
     except LLMNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:

@@ -1,6 +1,9 @@
-"""表结构。现在只有一张表，所以这个文件很短。"""
+"""表结构。知识库一块、订单一张。"""
 
-from sqlalchemy import Index, Integer, String, Text
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import DateTime, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base, TimestampMixin
@@ -33,3 +36,44 @@ class KbChunk(Base, TimestampMixin):
 
     # 按文档名 + 序号查是高频操作，建个联合索引
     __table_args__ = (Index("ix_kb_chunks_doc_idx", "doc_name", "chunk_index"),)
+
+
+class Order(Base, TimestampMixin):
+    """订单。工具调用的数据来源。
+
+    只放售后用得上的字段：用户问「快递到哪了」「这单能退吗」时模型要查的都在这。
+    signed_at 是签收时间——「自签收次日起 7 天内可退」这条政策要靠它算，
+    所以它既是工具查的字段，也是政策判断的依据。
+    """
+
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True, comment="主键"
+    )
+    order_id: Mapped[str] = mapped_column(
+        String(32), nullable=False, unique=True, comment="订单号，形如 A1001"
+    )
+    product: Mapped[str] = mapped_column(
+        String(200), nullable=False, comment="商品名称"
+    )
+    amount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), nullable=False, comment="实付金额"
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        comment="待发货 / 已发货 / 已签收 / 退款中 / 已退款",
+    )
+    carrier: Mapped[str | None] = mapped_column(
+        String(50), comment="快递公司，未发货为 NULL"
+    )
+    tracking_no: Mapped[str | None] = mapped_column(
+        String(64), comment="运单号，未发货为 NULL"
+    )
+    logistics_note: Mapped[str | None] = mapped_column(
+        String(255), comment="最新一条物流动态"
+    )
+    signed_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="签收时间，未签收为 NULL"
+    )

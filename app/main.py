@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from app.api import router
 from app.db import Base, engine
-from app.models import KbChunk  # noqa: F401  不 import 的话 create_all 建不出表
+from app.models import KbChunk, Order  # noqa: F401  不 import 的话 create_all 建不出表
 
 logging.basicConfig(
     level=logging.INFO,

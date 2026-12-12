@@ -14,10 +14,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app import intent, rag, rerank, retrieval
+from app import agent, intent, rag, rerank, retrieval
 from app.db import get_db
 from app.llm import LLMNotConfigured
 from app.main import app
+from app.schemas import ChatMessage, ChatOut
 
 CHUNK_A = SimpleNamespace(
     id=1, doc_name="售后政策.md", section="七天无理由退货",
@@ -59,7 +60,7 @@ def stub(monkeypatch):
             state["reranked"] += 1
             return hits if reranked is None else reranked
 
-        async def fake_classify(question):
+        async def fake_classify(question, history=None):
             return kind
 
         monkeypatch.setattr(retrieval, "search", fake_search)
@@ -87,14 +88,72 @@ async def test_闲聊不检索也不调模型(stub):
     assert model.calls == 0, "闲聊不该调生成模型"
 
 
-async def test_订单流程类回固定话术(stub):
-    model, state = stub([], rag.AnswerDraft(answer="", cited_sections=[], sufficient=True), kind="logistics")
+async def test_订单物流类交给工具循环(stub, monkeypatch):
+    """物流类不再回固定话术，交给工具调用循环，但依然不该去查知识库。"""
+    model, state = stub(
+        [], rag.AnswerDraft(answer="", cited_sections=[], sufficient=True), kind="logistics"
+    )
+    seen = {}
+
+    async def fake_run(db, question, history=None):
+        seen["question"] = question
+        seen["history"] = history
+        return ChatOut(
+            question=question, intent="logistics", answered=True, answer="查到了"
+        )
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
     result = await rag.answer(None, "我的快递到哪了")
 
     assert result.intent == "logistics"
-    assert result.answer == intent.REPLIES["logistics"]
-    assert state["searched"] == 0
-    assert model.calls == 0
+    assert result.answer == "查到了"
+    assert seen["question"] == "我的快递到哪了"
+    assert state["searched"] == 0, "物流类走工具，不该查知识库"
+    assert model.calls == 0, "物流类不该调知识问答模型"
+
+
+async def test_历史记录会传给工具循环(stub, monkeypatch):
+    """模型反问订单号之后，用户只回一个「A1001」，不带历史模型不知道这是什么。"""
+    stub([], rag.AnswerDraft(answer="", cited_sections=[], sufficient=True), kind="logistics")
+    seen = {}
+
+    async def fake_run(db, question, history=None):
+        seen["history"] = history
+        return ChatOut(question=question, intent="logistics", answered=True, answer="查到了")
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    history = [
+        ChatMessage(role="user", content="我的快递到哪了"),
+        ChatMessage(role="assistant", content="请提供您的订单号"),
+    ]
+    await rag.answer(None, "A1001", history=history)
+
+    assert [m.content for m in seen["history"]] == ["我的快递到哪了", "请提供您的订单号"]
+
+
+async def test_意图分类也看得到历史(monkeypatch):
+    """反问之后用户只回一串「1001」，分类器看不到上一轮就判不出这是订单号。"""
+    seen = {}
+
+    async def fake_classify(question, history=None):
+        seen["history"] = history
+        return "logistics"
+
+    async def fake_run(db, question, history=None):
+        return ChatOut(question=question, intent="logistics", answered=True, answer="查到了")
+
+    monkeypatch.setattr(intent, "classify", fake_classify)
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    history = [
+        ChatMessage(role="user", content="我的快递到哪了"),
+        ChatMessage(role="assistant", content="请提供您的订单号"),
+    ]
+    await rag.answer(None, "1001", history=history)
+
+    assert [m.content for m in seen["history"]] == ["我的快递到哪了", "请提供您的订单号"]
 
 
 async def test_专业知识才走检索(stub):
