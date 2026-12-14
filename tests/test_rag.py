@@ -102,7 +102,7 @@ async def test_订单物流类交给工具循环(stub, monkeypatch):
     )
     seen = {}
 
-    async def fake_run(db, question, history=None):
+    async def fake_run(db, question, history=None, user_id=""):
         seen["question"] = question
         seen["history"] = history
         return ChatOut(
@@ -125,7 +125,7 @@ async def test_历史记录会传给工具循环(stub, monkeypatch):
     stub([], rag.AnswerDraft(answer="", cited_sections=[], sufficient=True), kind="logistics")
     seen = {}
 
-    async def fake_run(db, question, history=None):
+    async def fake_run(db, question, history=None, user_id=""):
         seen["history"] = history
         return ChatOut(question=question, intent="logistics", answered=True, answer="查到了")
 
@@ -148,7 +148,7 @@ async def test_意图分类也看得到历史(monkeypatch):
         seen["history"] = history
         return "logistics"
 
-    async def fake_run(db, question, history=None):
+    async def fake_run(db, question, history=None, user_id=""):
         return ChatOut(question=question, intent="logistics", answered=True, answer="查到了")
 
     monkeypatch.setattr(intent, "classify", fake_classify)
@@ -515,4 +515,24 @@ class _BrokenDB:
 
     async def rollback(self):
         pass
+
+
+async def test_当前用户会传给工具循环(stub, monkeypatch):
+    """查订单要按归属过滤，「谁在问」只能由接口层往下传，模型编不出来。"""
+    stub(
+        [],
+        rag.AnswerDraft(answer="", cited_sections=[], sufficient=True),
+        kind="logistics",
+    )
+    seen = {}
+
+    async def fake_run(db, question, history=None, user_id=""):
+        seen["user_id"] = user_id
+        return ChatOut(question=question, intent="logistics", answered=True, answer="查到了")
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    await rag.answer(None, "我的快递到哪了", user_id="u1002")
+
+    assert seen["user_id"] == "u1002"
 

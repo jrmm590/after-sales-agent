@@ -1,6 +1,7 @@
 """工具层的测试：用假 db 顶掉数据库。
 
 重点验「失败不抛异常」——工具一旦抛异常，整个请求就 500 了。
+另外验归属：工具查的是「当前用户的订单」，不是「这个订单号对应的订单」。
 """
 
 from datetime import datetime
@@ -11,6 +12,9 @@ from langchain_core.tools import tool
 
 from app import tools
 
+USER = "u1001"
+OTHER = "u1002"
+
 
 class FakeDB:
     """假的数据库会话：不管传什么查询语句，都返回预设的那一行。"""
@@ -18,15 +22,23 @@ class FakeDB:
     def __init__(self, row=None):
         self.row = row
         self.queries = 0
+        self.statements = []
 
     async def scalar(self, statement):
         self.queries += 1
+        self.statements.append(statement)
         return self.row
+
+
+def sql_of(statement) -> str:
+    """渲染成带字面量的 SQL，默认的 str() 里条件是 :user_id_1 这种占位符。"""
+    return str(statement.compile(compile_kwargs={"literal_binds": True}))
 
 
 def make_order(**overrides):
     data = dict(
         order_id="A1001",
+        user_id=USER,
         product="无线降噪耳机",
         amount=Decimal("299.00"),
         status="已签收",
@@ -42,7 +54,7 @@ def make_order(**overrides):
 # ---- query_order ----
 
 async def test_查到订单返回文字():
-    table = tools.build_tools(FakeDB(make_order()))
+    table = tools.build_tools(FakeDB(make_order()), USER)
     result = await table["query_order"].ainvoke({"order_id": "A1001"})
 
     assert "无线降噪耳机" in result
@@ -54,14 +66,14 @@ async def test_查到订单返回文字():
 
 async def test_订单号的大小写和空格会被忽略():
     """用户手打订单号不可能那么干净。"""
-    table = tools.build_tools(FakeDB(make_order()))
+    table = tools.build_tools(FakeDB(make_order()), USER)
     result = await table["query_order"].ainvoke({"order_id": "  a1001 "})
 
     assert "无线降噪耳机" in result
 
 
 async def test_订单不存在返回错误文字():
-    table = tools.build_tools(FakeDB(None))
+    table = tools.build_tools(FakeDB(None), USER)
     result = await table["query_order"].ainvoke({"order_id": "A9999"})
 
     assert result.startswith("错误：")
@@ -70,7 +82,7 @@ async def test_订单不存在返回错误文字():
 
 async def test_订单号是空的不去查库():
     db = FakeDB(make_order())
-    table = tools.build_tools(db)
+    table = tools.build_tools(db, USER)
     result = await table["query_order"].ainvoke({"order_id": "   "})
 
     assert result.startswith("错误：")
@@ -88,13 +100,70 @@ async def test_没发货的订单不编物流信息():
                 logistics_note=None,
                 signed_at=None,
             )
-        )
+        ),
+        USER,
     )
     result = await table["query_order"].ainvoke({"order_id": "A1003"})
 
     assert "待发货" in result
     assert "物流" not in result
     assert "签收时间" not in result
+
+
+# ---- 归属校验 ----
+
+async def test_查订单带归属条件():
+    """归属必须写进查询条件，不能查出来再比——后者多查一次还容易漏。"""
+    db = FakeDB(make_order())
+    table = tools.build_tools(db, OTHER)
+    await table["query_order"].ainvoke({"order_id": "A1001"})
+
+    assert f"orders.user_id = '{OTHER}'" in sql_of(db.statements[0])
+
+
+async def test_未登录查不了订单():
+    """fail-closed：没登录态不是「不过滤」，是直接不查。"""
+    db = FakeDB(make_order())
+    table = tools.build_tools(db, "")
+    result = await table["query_order"].ainvoke({"order_id": "A1001"})
+
+    assert result.startswith("错误：")
+    assert "未登录" in result
+    assert db.queries == 0
+
+
+async def test_别人的订单说成不存在():
+    """模型拿到的是「不存在」，它就会照着跟用户说查不到——
+    说成「不是你的」等于替别人确认了订单号是真的。"""
+    table = tools.build_tools(FakeDB(None), OTHER)
+    result = await table["query_order"].ainvoke({"order_id": "A1001"})
+
+    assert "不存在" in result
+    assert "不是你的" not in result
+    assert "无权" not in result
+
+
+async def test_未登录发不了退款():
+    table = tools.build_tools(FakeDB(make_order()), "")
+    result = await table["apply_refund"].ainvoke({"order_id": "A1001"})
+
+    assert result.startswith("错误：")
+    assert "未登录" in result
+
+
+async def test_退款申请带上当前用户(monkeypatch):
+    """工具不能自己决定用户是谁，得把接口层给的 user_id 传下去。"""
+    seen = {}
+
+    async def fake_create(db, order_id, reason="", user_id=""):
+        seen["user_id"] = user_id
+        return tools.refund.RefundOutcome(True, "已发起申请", "R0001")
+
+    monkeypatch.setattr(tools.refund, "create_request", fake_create)
+    table = tools.build_tools(FakeDB(), OTHER)
+    await table["apply_refund"].ainvoke({"order_id": "A1001"})
+
+    assert seen["user_id"] == OTHER
 
 
 # ---- execute：兜底 ----
@@ -176,13 +245,13 @@ async def test_apply_refund_不在可重试名单里():
 async def test_apply_refund_把业务结果原样交给模型(monkeypatch):
     """业务上不能退不是「错误」，是正常结果，别包装成「错误：」。"""
 
-    async def fake_create(db, order_id, reason=""):
+    async def fake_create(db, order_id, reason="", user_id=""):
         return tools.refund.RefundOutcome(
             True, "已为订单 A1001 发起退款申请（单号 R0001）", "R0001"
         )
 
     monkeypatch.setattr(tools.refund, "create_request", fake_create)
-    table = tools.build_tools(FakeDB())
+    table = tools.build_tools(FakeDB(), USER)
     result = await table["apply_refund"].ainvoke({"order_id": "A1001"})
 
     assert not result.startswith("错误：")

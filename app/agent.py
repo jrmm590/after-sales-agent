@@ -45,14 +45,19 @@ FALLBACK = "订单查询没能在规定时间内完成，请联系人工客服�
 
 
 async def run(
-    db: AsyncSession, question: str, history: list[ChatMessage] | None = None
+    db: AsyncSession,
+    question: str,
+    history: list[ChatMessage] | None = None,
+    user_id: str = "",
 ) -> ChatOut:
     """跑一遍工具调用循环。
 
     history 是之前的对话。必须带：模型反问「请提供订单号」之后，
     用户只会回一个「A1001」，不带历史的话模型不知道这串数字是订单号。
+
+    user_id 是当前登录用户，工具查订单、退款都按它过滤归属。
     """
-    tool_table = tools.build_tools(db)
+    tool_table = tools.build_tools(db, user_id)
     model = get_tool_model(list(tool_table.values()))
 
     messages: list = [SystemMessage(AGENT_PROMPT)]

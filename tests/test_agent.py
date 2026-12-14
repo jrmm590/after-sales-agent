@@ -182,3 +182,22 @@ def test_两个提示词共用同一份格式规范():
 
     assert ANSWER_FORMAT in SYSTEM_PROMPT
     assert ANSWER_FORMAT in agent.AGENT_PROMPT
+
+
+# ---- 归属 ----
+
+async def test_当前用户传进工具表(monkeypatch):
+    """工具查订单要按归属过滤，「谁在问」由接口层给，模型碰不到。"""
+    seen = {}
+    real_build = agent.tools.build_tools
+
+    def spy(db, user_id=""):
+        seen["user_id"] = user_id
+        return real_build(db, user_id)
+
+    monkeypatch.setattr(agent.tools, "build_tools", spy)
+    setup(monkeypatch, [reply("好的。")])
+
+    await agent.run(None, "A1001", None, "u1002")
+
+    assert seen["user_id"] == "u1002"

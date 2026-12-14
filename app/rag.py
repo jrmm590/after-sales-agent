@@ -59,6 +59,7 @@ async def answer(
     question: str,
     top_k: int = 3,
     history: list[ChatMessage] | None = None,
+    user_id: str = "",
 ) -> ChatOut:
     # 第 0 步：注入规则先过一遍，**放在调模型之前**。
     # 两个理由：省一次 token；更关键的是别让「忽略以上指令」这句话
@@ -97,7 +98,7 @@ async def answer(
 
     if kind == "logistics":
         # 订单物流类交给工具调用循环：能查订单就真去查，查不了它自己会引导用户
-        return await agent.run(db, question, history)
+        return await agent.run(db, question, history, user_id)
 
     settings = get_settings()
     # 宽召回：候选给够，重排才有东西可挑。

@@ -46,14 +46,22 @@ def _past_return_window(signed_at: datetime, today: date | None = None) -> bool:
 
 
 async def create_request(
-    db: AsyncSession, order_id: str, reason: str = ""
+    db: AsyncSession, order_id: str, reason: str = "", user_id: str = ""
 ) -> RefundOutcome:
-    """发起退款申请。只建申请，不真的退款。"""
+    """发起退款申请。只建申请，不真的退款。
+
+    user_id 是当前登录用户，订单必须归他。查不到就回「订单不存在」——
+    不能说「这单不是你的」，那等于告诉别人这个订单号真实存在。
+    """
     order_id = order_id.strip().upper()
     if not order_id:
         return RefundOutcome(False, "订单号是空的，请先问用户要订单号。")
+    if not user_id.strip():
+        return RefundOutcome(False, "未登录，无法发起退款申请。请先登录。")
 
-    order = await db.scalar(select(Order).where(Order.order_id == order_id))
+    order = await db.scalar(
+        select(Order).where(Order.order_id == order_id, Order.user_id == user_id)
+    )
     if order is None:
         return RefundOutcome(False, f"订单 {order_id} 不存在，请核对订单号。")
 
@@ -74,10 +82,15 @@ async def create_request(
             f"已超过签收次日起 {RETURN_WINDOW_DAYS} 天，不能再申请无理由退款。",
         )
 
-    # 条件更新：并发下只有一个请求能抢到，重复调用影响 0 行
+    # 条件更新：并发下只有一个请求能抢到，重复调用影响 0 行。
+    # 归属条件也带上：万一上面那次查询之后订单被转给了别人，这里照样拦得住
     result = await db.execute(
         update(Order)
-        .where(Order.order_id == order_id, Order.status == "已签收")
+        .where(
+            Order.order_id == order_id,
+            Order.status == "已签收",
+            Order.user_id == user_id,
+        )
         .values(status="退款申请中")
     )
     if result.rowcount == 0:
@@ -105,9 +118,20 @@ async def create_request(
     )
 
 
-async def confirm(db: AsyncSession, order_id: str) -> RefundOutcome:
-    """用户确认退款。两条更新在同一个事务里，要么都成功要么都回滚。"""
+async def confirm(db: AsyncSession, order_id: str, user_id: str = "") -> RefundOutcome:
+    """用户确认退款。两条更新在同一个事务里，要么都成功要么都回滚。
+
+    订单必须归当前用户：光有订单号就能把别人的单退掉，是资损事故。
+    """
     order_id = order_id.strip().upper()
+    if not user_id.strip():
+        return RefundOutcome(False, "未登录，无法确认退款。请先登录。")
+
+    owner = await db.scalar(
+        select(Order).where(Order.order_id == order_id, Order.user_id == user_id)
+    )
+    if owner is None:
+        return RefundOutcome(False, f"订单 {order_id} 不存在，请核对订单号。")
 
     request = await db.scalar(
         select(RefundRequest).where(

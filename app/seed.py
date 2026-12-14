@@ -5,6 +5,9 @@
 订单数据是演示用的假数据，跟真实用户无关。
 已存在的订单会**重置回演示状态**——所以试过退款之后跑一遍，
 A1001 就又变回「已签收、可以退」了，方便反复演示。
+
+订单分给两个演示用户：A1001 / A1002 归 u1001，A1003 / A1004 归 u1002。
+留着两个用户是为了能演示「拿别人的订单号来查」会被挡回去。
 """
 
 import asyncio
@@ -28,6 +31,7 @@ NOW = datetime.now().replace(second=0, microsecond=0)
 ORDERS = [
     dict(
         order_id="A1001",
+        user_id="u1001",
         product="无线降噪耳机",
         amount=Decimal("299.00"),
         status="已签收",
@@ -38,6 +42,7 @@ ORDERS = [
     ),
     dict(
         order_id="A1002",
+        user_id="u1001",
         product="机械键盘",
         amount=Decimal("459.00"),
         status="已发货",
@@ -48,6 +53,7 @@ ORDERS = [
     ),
     dict(
         order_id="A1003",
+        user_id="u1002",
         product="保温运动水杯",
         amount=Decimal("59.90"),
         status="待发货",
@@ -58,6 +64,7 @@ ORDERS = [
     ),
     dict(
         order_id="A1004",
+        user_id="u1002",
         product="蓝牙音箱",
         amount=Decimal("199.00"),
         status="退款中",

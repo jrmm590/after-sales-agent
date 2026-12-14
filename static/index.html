@@ -140,6 +140,12 @@
     </div>
 
     <div class="card">
+      <h2>当前用户</h2>
+      <p>查订单、退款都按它校验归属。演示数据里 A1001、A1002 归 <code>u1001</code>，A1003、A1004 归 <code>u1002</code>。换成别人的用户再查，就能看到被挡回来。</p>
+      <input id="userId" maxlength="32" placeholder="如 u1001">
+    </div>
+
+    <div class="card">
       <h2>管理令牌</h2>
       <p>确认退款、看审核队列都要带它。值在 <code>.env</code> 的 ADMIN_TOKEN，只存这个浏览器。</p>
       <input id="adminToken" type="password" placeholder="粘贴 ADMIN_TOKEN">
@@ -277,7 +283,7 @@ async function ask(text) {
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: userHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ question: text, top_k: 3, history: history }),
       signal: ctrl.signal
     });
@@ -419,6 +425,18 @@ function adminHeaders(extra) {
   return Object.assign({ "X-Admin-Token": tokenInput.value.trim() }, extra || {});
 }
 
+// 当前用户是演示用的「登录态占位」：真上线由后端从 JWT / session 里取，
+// 前端传什么都不算数。这里只是让接口知道「谁在问」，好按归属过滤订单
+const userInput = document.getElementById("userId");
+userInput.value = localStorage.getItem("userId") || "u1001";
+userInput.addEventListener("input", () => {
+  localStorage.setItem("userId", userInput.value.trim());
+});
+
+function userHeaders(extra) {
+  return Object.assign({ "X-User-Id": userInput.value.trim() }, extra || {});
+}
+
 async function confirmRefund() {
   const orderNo = document.getElementById("orderNo").value.trim();
   const box = document.getElementById("confirmResult");
@@ -433,7 +451,7 @@ async function confirmRefund() {
   try {
     const res = await fetch("/api/refund/confirm", {
       method: "POST",
-      headers: adminHeaders({ "Content-Type": "application/json" }),
+      headers: adminHeaders(userHeaders({ "Content-Type": "application/json" })),
       body: JSON.stringify({ order_id: orderNo })
     });
     const data = await res.json();

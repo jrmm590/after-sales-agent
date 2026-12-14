@@ -72,15 +72,29 @@ async def retrieve_chunks(payload: RetrieveIn, db: AsyncSession = Depends(get_db
 
 
 @router.post("/api/chat", response_model=ChatOut, tags=["回答"])
-async def chat(payload: ChatIn, db: AsyncSession = Depends(get_db)):
+async def chat(
+    payload: ChatIn,
+    db: AsyncSession = Depends(get_db),
+    x_user_id: str | None = Header(None),
+):
     """检索 + 大模型生成 + 引用。
 
     两类失败要分开，客户端才知道该重试还是该转人工：
     - 业务上答不了（拒答）→ 200，answered=false
     - 技术上调不通（没 key / 模型报错）→ 503 / 502
+
+    X-User-Id 是当前用户：只有走工具查订单、退款时用得上，
+    政策问答不带也能答。演示环境用请求头模拟登录态，真上线换成 JWT / session，
+    换的只是「user_id 从哪来」，后面按归属过滤的逻辑一个字都不用改。
     """
     try:
-        return await rag.answer(db, payload.question, payload.top_k, payload.history)
+        return await rag.answer(
+            db,
+            payload.question,
+            payload.top_k,
+            payload.history,
+            (x_user_id or "").strip(),
+        )
     except LLMNotConfigured as exc:
         # 原文（「请在 .env 里填 DEEPSEEK_API_KEY」）只进日志，不进响应：
         # 用户看到 .env 只会以为自己配错了东西
@@ -101,17 +115,24 @@ async def chat(payload: ChatIn, db: AsyncSession = Depends(get_db)):
     tags=["退款"],
     dependencies=[Depends(require_admin)],
 )
-async def confirm_refund(payload: RefundConfirmIn, db: AsyncSession = Depends(get_db)):
+async def confirm_refund(
+    payload: RefundConfirmIn,
+    db: AsyncSession = Depends(get_db),
+    x_user_id: str | None = Header(None),
+):
     """用户确认退款。
 
     这个接口模型调不到——它在工具表里没有对应工具。
     写操作的最后一哆嗦交给前端按钮，不交给模型判断「用户是不是确认过了」，
     因为模型判断靠的是对话历史，历史丢了就是资损。
 
-    再加一道管理令牌：光有订单号就能把别人的单退掉，这在真上线是资损事故。
-    演示环境没有登录态，先用环境变量挡一层；真上线要换成「订单归属校验」。
+    两道校验：管理令牌证明「这是客服后台点的」，X-User-Id 证明「这单是他的」。
+    少了归属校验，光有订单号就能把别人的单退掉。
     """
-    outcome = await refund.confirm(db, payload.order_id)
+    user_id = (x_user_id or "").strip()
+    if not user_id:
+        raise HTTPException(status_code=403, detail="缺少 X-User-Id 请求头，无法确认订单归属")
+    outcome = await refund.confirm(db, payload.order_id, user_id)
     return RefundConfirmOut(
         ok=outcome.ok, message=outcome.message, request_no=outcome.request_no
     )

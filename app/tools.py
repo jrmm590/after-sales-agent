@@ -47,11 +47,14 @@ def _format_order(order: Order) -> str:
     return "\n".join(lines)
 
 
-def build_tools(db: AsyncSession) -> dict[str, BaseTool]:
+def build_tools(db: AsyncSession, user_id: str = "") -> dict[str, BaseTool]:
     """建一份工具表。
 
     db 通过闭包传进去，不出现在模型看到的参数里——模型只需要知道「要传订单号」，
     不需要知道「要传数据库连接」。
+
+    user_id 同理：它是「谁在问」，由接口层从登录态里取，
+    绝不能让模型自己编一个用户 ID 传进来。
     """
 
     @tool
@@ -64,8 +67,14 @@ def build_tools(db: AsyncSession) -> dict[str, BaseTool]:
         order_id = order_id.strip().upper()
         if not order_id:
             return "错误：order_id 是空的，请先问用户要订单号"
+        if not user_id:
+            return "错误：用户未登录，查不了订单。请让用户先登录。"
 
-        order = await db.scalar(select(Order).where(Order.order_id == order_id))
+        # 归属条件跟订单号写在一起：别人的订单查出来是「不存在」，
+        # 不能说「这单不是你的」——那等于替别人确认了订单号是真的
+        order = await db.scalar(
+            select(Order).where(Order.order_id == order_id, Order.user_id == user_id)
+        )
         if order is None:
             return f"错误：订单 {order_id} 不存在。请让用户核对订单号后重试。"
 
@@ -81,7 +90,9 @@ def build_tools(db: AsyncSession) -> dict[str, BaseTool]:
         注意：这个工具只发起申请，不会真的退款。真正的退款要用户自己到订单页点确认，
         那一步模型碰不到。所以返回结果后不要跟用户说「已经退款了」。
         """
-        outcome = await refund.create_request(db, order_id, reason)
+        if not user_id:
+            return "错误：用户未登录，发起不了退款申请。请让用户先登录。"
+        outcome = await refund.create_request(db, order_id, reason, user_id)
         return outcome.message
 
     return {"query_order": query_order, "apply_refund": apply_refund}

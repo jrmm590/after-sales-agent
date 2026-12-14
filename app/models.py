@@ -54,6 +54,9 @@ class Order(Base, TimestampMixin):
     order_id: Mapped[str] = mapped_column(
         String(32), nullable=False, unique=True, comment="订单号，形如 A1001"
     )
+    user_id: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="下单用户。查订单和退款都要按它过滤，否则知道订单号就能动别人的单"
+    )
     product: Mapped[str] = mapped_column(
         String(200), nullable=False, comment="商品名称"
     )
