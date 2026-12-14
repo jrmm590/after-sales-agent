@@ -40,6 +40,15 @@ class Settings(BaseSettings):
     # 关掉重排就退回「BM25 排序直接取前几块」，用来对比效果
     rerank_enabled: bool = True
 
+    # 管理令牌：确认退款、看人工审核队列这两个接口要带。
+    # 留空 = 接口一律 403（fail-closed）。宁可演示时点不动，也不能默认谁都能退款——
+    # 「没配就等于不校验」是最常见的事故来源
+    admin_token: str = ""
+
+    @property
+    def admin_token_configured(self) -> bool:
+        return bool(self.admin_token.strip())
+
     @property
     def database_url(self) -> str:
         """mysql+aiomysql://用户:密码@主机:端口/库名?charset=utf8mb4

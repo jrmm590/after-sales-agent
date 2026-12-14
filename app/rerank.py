@@ -17,7 +17,7 @@ import logging
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from app.llm import LLMNotConfigured, get_structured_model
+from app.llm import LLMNotConfigured, call_structured, get_structured_model
 from app.models import KbChunk
 
 logger = logging.getLogger(__name__)
@@ -71,14 +71,22 @@ async def rerank(
         return []
 
     try:
-        result: RerankResult = await get_structured_model(RerankResult).ainvoke(
-            build_messages(question, candidates, top_n)
+        result: RerankResult = await call_structured(
+            get_structured_model(RerankResult),
+            build_messages(question, candidates, top_n),
+            what="重排",
         )
     except LLMNotConfigured:
         raise
     except Exception:
         # 重排是锦上添花，不是必需。挂了退回 BM25 顺序，总比整个服务不可用强
         logger.exception("重排失败，退回 BM25 顺序：%s", question)
+        return list(candidates[:top_n])
+
+    # 模型两次都没给出能用的结构（没吐函数 / 字段类型不对），call_structured 返回 None。
+    # 不判空下面 for 循环直接 AttributeError，把「重排没用好」升级成整个接口 502。
+    if result is None:
+        logger.warning("重排没返回结果，退回 BM25 顺序：%s", question)
         return list(candidates[:top_n])
 
     picked: list[tuple[KbChunk, float]] = []

@@ -19,9 +19,9 @@ import logging
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import agent, intent, rerank, retrieval
+from app import agent, intent, rerank, retrieval, review, security
 from app.config import get_settings
-from app.llm import build_messages, get_structured_model
+from app.llm import build_messages, call_structured, get_structured_model
 from app.models import KbChunk
 from app.schemas import ChatMessage, ChatOut, Citation, to_hit
 
@@ -41,16 +41,54 @@ def _format_context(hits: list[tuple[KbChunk, float]]) -> str:
     return "\n\n".join(f"【{chunk.section}】\n{chunk.content}" for chunk, _ in hits)
 
 
+async def _invoke_answer(question: str, context: str) -> AnswerDraft | None:
+    """调回答模型。返回 None 表示模型两次都没给出能用的结构。
+
+    判空和重试都在 `llm.call_structured` 里，理由见那边。这里只管一件事：
+    这是抖动，不是「资料不够」——一次没吐格式就拒答，等于把能答的问题说成答不了。
+    """
+    return await call_structured(
+        get_structured_model(AnswerDraft),
+        build_messages(question, context),
+        what="回答模型",
+    )
+
+
 async def answer(
     db: AsyncSession,
     question: str,
     top_k: int = 3,
     history: list[ChatMessage] | None = None,
 ) -> ChatOut:
+    # 第 0 步：注入规则先过一遍，**放在调模型之前**。
+    # 两个理由：省一次 token；更关键的是别让「忽略以上指令」这句话
+    # 真的进到模型上下文里——那是在赌模型扛得住诱导，而赌注是答错。
+    if security.looks_injected(question):
+        logger.warning("疑似提示词注入，直接转人工：%s", question)
+        await review.enqueue(db, question, "injection", "命中注入规则，未经模型判断")
+        return ChatOut(
+            question=question,
+            intent="sensitive",
+            answered=False,
+            reason=intent.REPLIES["sensitive"],
+        )
+
     # 第一步：分意图。闲聊不查资料，省下检索和资料 token。
     # history 也要给它：反问订单号之后用户只回一串数字，单看判不出意图
     kind = await intent.classify(question, history)
     logger.info("意图=%s：%s", kind, question)
+
+    if kind == "sensitive":
+        # 投诉、法律纠纷、人身安全、索要他人信息——机器人不该自己答。
+        # 但不能只回一句「答不了」就完事，得落一条审核记录，不然没人跟进
+        logger.info("敏感问题，转人工审核：%s", question)
+        await review.enqueue(db, question, "sensitive", "意图分类判定为敏感")
+        return ChatOut(
+            question=question,
+            intent="sensitive",
+            answered=False,
+            reason=intent.REPLIES["sensitive"],
+        )
 
     if kind == "chitchat":
         return ChatOut(
@@ -94,9 +132,17 @@ async def answer(
         )
 
     # 没配 key 的话这里会抛 LLMNotConfigured，由 api.py 翻译成 503
-    draft: AnswerDraft = await get_structured_model(AnswerDraft).ainvoke(
-        build_messages(question, _format_context(hits))
-    )
+    draft = await _invoke_answer(question, _format_context(hits))
+    if draft is None:
+        # 模型抖动，不是资料不够。按拒答处理——宁可说答不了，也不能放一段没依据的话出去
+        logger.info("拒答（模型没按格式回答）：%s", question)
+        return ChatOut(
+            question=question,
+            intent=kind,
+            answered=False,
+            reason="暂时没能给出有依据的回答，麻烦换个说法再问一次",
+            hits=hit_schemas,
+        )
 
     # 第三关：模型引用的章节必须真的在检索结果里
     valid_sections = {chunk.section for chunk, _ in hits}

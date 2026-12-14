@@ -119,3 +119,40 @@ class RefundRequest(Base, TimestampMixin):
     def request_no(self) -> str:
         """给人看的申请单号。不单独存一列——它就是主键，存了反而有两份真相。"""
         return f"R{self.id:04d}"
+
+
+class ReviewTask(Base, TimestampMixin):
+    """人工审核队列。
+
+    两种来源：意图分类判定为敏感（投诉曝光、法律纠纷、人身安全），
+    以及命中提示词注入规则。共同点是**机器人不该自己答**，
+    但也不能回一句「答不了」就完事——总得有人看见这条，不然用户就流失了。
+
+    question 存原文：审核的人需要知道用户到底说了什么。
+    日志那边由 security.MaskingFilter 在出口打码，两边不冲突。
+    """
+
+    __tablename__ = "review_tasks"
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True, comment="主键"
+    )
+    question: Mapped[str] = mapped_column(
+        Text, nullable=False, comment="用户原话"
+    )
+    category: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="sensitive / injection"
+    )
+    note: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", comment="为什么进队列，给人看的说明"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", comment="pending / done"
+    )
+    handled_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="人工处理时间"
+    )
+
+    # 客服看队列就是「按状态取最近未处理的」，所以状态在前、时间在后
+    __table_args__ = (Index("ix_review_tasks_status_created", "status", "created_at"),)
+

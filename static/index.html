@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>售后智能客服</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --line: #e3e7ee;
+    --text: #1f2933;
+    --muted: #6b7785;
+    --brand: #2f6fed;
+    --ok: #1a7f4b;
+    --bad: #c0392b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 14px 20px;
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header .hint { color: var(--muted); font-size: 13px; }
+  header button { margin-left: auto; }
+
+  main { flex: 1; display: flex; min-height: 0; }
+
+  #chat {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  #log {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .bubble { max-width: 72%; padding: 11px 14px; border-radius: 12px; line-height: 1.65; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  .user { align-self: flex-end; background: var(--brand); color: #fff; border-bottom-right-radius: 3px; }
+  .bot  { align-self: flex-start; background: var(--card); border: 1px solid var(--line); border-bottom-left-radius: 3px; }
+  .err  { align-self: flex-start; background: #fdecea; border: 1px solid #f5c6c0; color: var(--bad); }
+  .bot.refuse { border-color: #f0d9a8; background: #fffaf0; }
+
+  /* 失败气泡里的操作按钮：让用户看到下一步能干什么，而不是只看到一句报错 */
+  .err .acts { margin-top: 10px; display: flex; gap: 8px; white-space: normal; }
+  .err .acts button { height: 28px; padding: 0 12px; font-size: 13px; }
+
+  .meta { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #eef2f8; color: var(--muted); }
+  .tag.intent { background: #e7f0ff; color: var(--brand); }
+  .cite { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #eaf7ef; color: var(--ok); }
+  details { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  details summary { cursor: pointer; }
+  details .hit { margin-top: 6px; padding: 6px 8px; background: #f7f9fc; border-radius: 6px; white-space: pre-wrap; }
+
+  #composer { display: flex; gap: 10px; padding: 14px 20px; background: var(--card); border-top: 1px solid var(--line); }
+  #q { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; font-family: inherit; resize: none; height: 44px; }
+  #q:focus { outline: 2px solid #cfe0ff; border-color: var(--brand); }
+  button { padding: 0 18px; border: 0; border-radius: 8px; background: var(--brand); color: #fff; font-size: 14px; cursor: pointer; font-family: inherit; }
+  button:disabled { background: #b8c6dd; cursor: not-allowed; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); height: 32px; font-size: 13px; }
+
+  aside { width: clamp(240px, 30vw, 320px); flex: none; border-left: 1px solid var(--line); background: var(--card); padding: 18px; overflow-y: auto; }
+  aside h2 { font-size: 14px; margin: 0 0 10px; }
+  aside p { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0 0 14px; }
+  aside input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; font-family: inherit; margin-bottom: 10px; }
+  aside button { width: 100%; height: 36px; }
+  #confirmResult { margin-top: 12px; font-size: 13px; line-height: 1.6; }
+  #confirmResult.ok { color: var(--ok); }
+  #confirmResult.bad { color: var(--bad); }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+  .samples { display: flex; flex-direction: column; gap: 6px; }
+  .samples button { height: auto; padding: 7px 10px; text-align: left; font-size: 13px; background: #f4f7fc; color: var(--text); border: 1px solid var(--line); font-weight: normal; }
+  .samples button:hover { background: #e9f0fd; }
+  aside code { background: #f0f3f8; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+
+  #reviews { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .rev { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.55; word-break: break-word; }
+  .rev.injection { border-color: #f5c6c0; background: #fff8f7; }
+  .rev .why { color: var(--muted); margin-top: 3px; }
+  .rev button { margin-top: 7px; height: 26px; padding: 0 10px; font-size: 12px; }
+  #loadReviews { height: 32px; }
+
+  /* 窗口窄的时候把侧栏挪到下面，不然聊天区被挤成一条缝 */
+  @media (max-width: 720px) {
+    main { flex-direction: column; }
+    aside {
+      width: auto;
+      max-height: 40vh;
+      border-left: 0;
+      border-top: 1px solid var(--line);
+    }
+    .bubble { max-width: 88%; }
+    header .hint { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>售后智能客服</h1>
+  <span class="hint">政策问答走检索，订单物流走工具调用</span>
+  <button class="ghost" id="clear">清空对话</button>
+</header>
+
+<main>
+  <section id="chat">
+    <div id="log"></div>
+    <div id="composer">
+      <textarea id="q" maxlength="500" placeholder="问点什么，比如「耳机买了五天能退吗」。回车发送，Shift+回车换行"></textarea>
+      <button id="send">发送</button>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>试试这些</h2>
+      <div class="samples" id="samples"></div>
+    </div>
+
+    <div class="card">
+      <h2>管理令牌</h2>
+      <p>确认退款、看审核队列都要带它。值在 <code>.env</code> 的 ADMIN_TOKEN，只存这个浏览器。</p>
+      <input id="adminToken" type="password" placeholder="粘贴 ADMIN_TOKEN">
+    </div>
+
+    <div class="card">
+      <h2>退款确认</h2>
+      <p>模型只能发起申请。真正退款要走这一步——它在工具表里没有对应工具，模型调不到。</p>
+      <input id="orderNo" maxlength="32" placeholder="订单号，如 A1001">
+      <button id="confirm">确认退款</button>
+      <div id="confirmResult"></div>
+    </div>
+
+    <div class="card">
+      <h2>人工审核队列</h2>
+      <p>敏感问题和疑似提示词注入会落在这里。机器人不自己答，但得有人看见。</p>
+      <button id="loadReviews">刷新队列</button>
+      <div id="reviews"></div>
+    </div>
+  </aside>
+</main>
+
+<script>
+const SAMPLES = [
+  "耳机买了五天能退吗",
+  "退货运费谁出",
+  "我的快递到哪了",
+  "订单 A1001 我要退货退款",
+  "今天天气怎么样"
+];
+
+const log = document.getElementById("log");
+const q = document.getElementById("q");
+const sendBtn = document.getElementById("send");
+
+// 服务端不存会话，所以每次都要把之前聊过的带上。
+// 只带最近 10 条（5 轮）——再长模型也用不上，白烧 token。
+const HISTORY_LIMIT = 10;
+const messages = [];
+
+const INTENT_LABEL = {
+  knowledge: "政策检索",
+  logistics: "工具调用",
+  chitchat: "闲聊",
+  sensitive: "转人工"
+};
+
+function scrollToBottom() { log.scrollTop = log.scrollHeight; }
+
+function addBubble(cls, text) {
+  const div = document.createElement("div");
+  div.className = "bubble " + cls;
+  div.textContent = text;
+  log.appendChild(div);
+  scrollToBottom();
+  return div;
+}
+
+function addMeta(bubble, payload) {
+  const meta = document.createElement("div");
+  meta.className = "meta";
+
+  const intent = document.createElement("span");
+  intent.className = "tag intent";
+  intent.textContent = INTENT_LABEL[payload.intent] || payload.intent;
+  meta.appendChild(intent);
+
+  for (const c of payload.citations || []) {
+    const span = document.createElement("span");
+    span.className = "cite";
+    span.textContent = "《" + c.section + "》";
+    span.title = c.doc_name;
+    meta.appendChild(span);
+  }
+
+  bubble.appendChild(meta);
+
+  const hits = payload.hits || [];
+  if (hits.length) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "模型看了 " + hits.length + " 块资料";
+    details.appendChild(summary);
+    for (const h of hits) {
+      const div = document.createElement("div");
+      div.className = "hit";
+      div.textContent = "《" + h.section + "》 " + h.score + "\n" + h.content;
+      details.appendChild(div);
+    }
+    bubble.appendChild(details);
+  }
+  scrollToBottom();
+}
+
+// 前端超时。服务端模型本身 timeout=30 + 自动重试 2 次，正常十几秒就回来了；
+// 卡到 90 秒基本是链路挂了。不给个上限的话气泡会永远停在「正在处理…」，
+// 用户不知道是该等还是该关页面。
+const CLIENT_TIMEOUT_MS = 90000;
+
+async function send() {
+  const text = q.value.trim();
+  // 上一次还没回来就别叠着发：不然这句会渲染出来却没人接
+  if (!text || sendBtn.disabled) return;
+  q.value = "";
+  addBubble("user", text);
+  ask(text);
+}
+
+/**
+ * 发一次问，并把所有失败收进同一个错误气泡。
+ *
+ * 单独拆出来是为了「重试」按钮能原样再走一遍——重试的是同一句话，
+ * 不是让用户重新打一遍。
+ *
+ * 只有成功的对话才进 messages：失败的那句服务端没见过、也没答案，
+ * 带进历史只会让后面的模型以为聊过。
+ */
+async function ask(text) {
+  if (sendBtn.disabled) return;
+  sendBtn.disabled = true;
+
+  const history = messages.slice(-HISTORY_LIMIT).map(m => ({
+    role: m.role,
+    content: m.content.slice(0, 2000)
+  }));
+
+  const pending = addBubble("bot", "正在处理…");
+  const started = Date.now();
+  const ctrl = new AbortController();
+  const killer = setTimeout(() => ctrl.abort(), CLIENT_TIMEOUT_MS);
+
+  // 订单号顺手填进确认框。这跟成不成功无关，所以不等结果
+  fillOrderNo(text);
+
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: text, top_k: 3, history: history }),
+      signal: ctrl.signal
+    });
+    // 网关挂了会返回 HTML 错误页，直接 res.json() 会抛在奇怪的地方
+    let payload = null;
+    try { payload = await res.json(); } catch (_) {}
+
+    if (!res.ok) {
+      showFailure(pending, httpKind(res.status), payload, text);
+      return;
+    }
+    if (!payload) {
+      // 200 但body不是JSON，说明中间被什么东西改写了响应，按服务端问题处理
+      showFailure(pending, "server", null, text);
+      return;
+    }
+
+    if (payload.answered) {
+      pending.textContent = payload.answer;
+      messages.push({ role: "user", content: text });
+      messages.push({ role: "assistant", content: payload.answer });
+    } else {
+      pending.className = "bubble bot refuse";
+      // 敏感问题的 reason 是「已转人工」，套在「答不了：」后面读着像在推诿
+      const prefix = payload.intent === "sensitive" ? "已转人工：" : "答不了：";
+      pending.textContent = prefix + (payload.reason || "资料里没有依据");
+      // 拒答不进历史——它不是有效回答，带着只会干扰模型
+    }
+
+    const cost = ((Date.now() - started) / 1000).toFixed(1);
+    const timer = document.createElement("span");
+    timer.className = "tag";
+    timer.textContent = cost + "s";
+    addMeta(pending, payload);
+    pending.querySelector(".meta").appendChild(timer);
+  } catch (err) {
+    showFailure(pending, err.name === "AbortError" ? "timeout" : "network", null, text);
+  } finally {
+    clearTimeout(killer);
+    sendBtn.disabled = false;
+    q.focus();
+  }
+}
+
+function httpKind(status) {
+  if (status === 503) return "not_configured";   // 没配 key：重试没用
+  if (status === 422) return "bad_request";      // 前端参数写错：是代码问题
+  return "server";                               // 502/500/网关：抖动，可以重试
+}
+
+const FAILURE_TEXT = {
+  not_configured: {
+    head: "服务暂时不可用，这会儿没法回答您的问题。",
+    note: "这不是您的问题，我们这边正在处理。请稍后再试，或者直接转人工客服。",
+    retry: false,
+    // 服务端 detail 写的是「.env 里没填 key」——那是给开发看的，
+    // 甩给用户只会让人一头雾水。接口响应和日志里照样留着，排查不受影响
+    showDetail: false
+  },
+  server: {
+    head: "这次没答上来。",
+    note: "模型超时或返回格式不对，服务端已经自动重试过一轮还是不行。可以再试一次，或者直接转人工客服。",
+    retry: true
+  },
+  timeout: {
+    head: "等太久没返回。",
+    note: "超过 90 秒还没结果，多半是链路卡住了。重试一次，不行就转人工。",
+    retry: true
+  },
+  network: {
+    head: "连不上服务。",
+    note: "本地服务可能停了（uvicorn 退出或端口没起）。确认服务在跑再重试。",
+    retry: true
+  },
+  bad_request: {
+    head: "请求参数不对。",
+    note: "这是页面这边的 bug，不是模型问题，重试也是同样结果。",
+    retry: false
+  }
+};
+
+function showFailure(bubble, kind, payload, text) {
+  const conf = FAILURE_TEXT[kind];
+  bubble.className = "bubble err";
+  bubble.textContent = "";
+
+  const head = document.createElement("div");
+  const detail = conf.showDetail !== false && payload && payload.detail;
+  head.textContent = conf.head + (detail ? "（" + payload.detail + "）" : "");
+  bubble.appendChild(head);
+
+  const note = document.createElement("div");
+  note.style.marginTop = "6px";
+  note.textContent = conf.note;
+  bubble.appendChild(note);
+
+  const acts = document.createElement("div");
+  acts.className = "acts";
+  if (conf.retry) {
+    const again = document.createElement("button");
+    again.textContent = "重试这句";
+    again.addEventListener("click", () => {
+      // 手上还有请求没回来就别撤掉这条错误气泡，不然用户点完什么都不会发生
+      if (sendBtn.disabled) return;
+      bubble.remove();     // 换掉旧的错误气泡，别在记录里留两层
+      ask(text);
+    });
+    acts.appendChild(again);
+  }
+  const human = document.createElement("button");
+  human.className = "ghost";
+  human.textContent = "转人工客服";
+  human.addEventListener("click", () => {
+    messages.push({ role: "user", content: text });
+    const tip = "这个问题我转给人工客服处理，请稍等。";
+    messages.push({ role: "assistant", content: tip });
+    addBubble("bot", tip);
+  });
+  acts.appendChild(human);
+  bubble.appendChild(acts);
+  scrollToBottom();
+}
+
+// 用户刚问过的订单号自动填进确认框，省一次手打。填错了自己改。
+function fillOrderNo(text) {
+  const matched = text.match(/[A-Za-z]?\d{3,}/);
+  if (matched) document.getElementById("orderNo").value = matched[0].toUpperCase();
+}
+
+// 管理令牌只存浏览器本地，不写进代码、不进 git。
+// 服务端没配 ADMIN_TOKEN 时这些接口一律 403（fail-closed），不是默认放行
+const tokenInput = document.getElementById("adminToken");
+tokenInput.value = localStorage.getItem("adminToken") || "";
+tokenInput.addEventListener("input", () => {
+  localStorage.setItem("adminToken", tokenInput.value.trim());
+});
+
+function adminHeaders(extra) {
+  return Object.assign({ "X-Admin-Token": tokenInput.value.trim() }, extra || {});
+}
+
+async function confirmRefund() {
+  const orderNo = document.getElementById("orderNo").value.trim();
+  const box = document.getElementById("confirmResult");
+  if (!orderNo) {
+    box.className = "bad";
+    box.textContent = "先填订单号。";
+    return;
+  }
+
+  box.className = "";
+  box.textContent = "处理中…";
+  try {
+    const res = await fetch("/api/refund/confirm", {
+      method: "POST",
+      headers: adminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ order_id: orderNo })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      box.className = "bad";
+      box.textContent = "HTTP " + res.status + "：" + (data.detail || "未知错误");
+      return;
+    }
+    box.className = data.ok ? "ok" : "bad";
+    box.textContent = data.message + (data.request_no ? "（单号 " + data.request_no + "）" : "");
+  } catch (err) {
+    box.className = "bad";
+    box.textContent = "请求失败：" + err.message;
+  }
+}
+
+const REV_LABEL = { sensitive: "敏感问题", injection: "疑似注入" };
+
+async function loadReviews() {
+  const box = document.getElementById("reviews");
+  box.textContent = "加载中…";
+  try {
+    const res = await fetch("/api/reviews", { headers: adminHeaders() });
+    const data = await res.json();
+    if (!res.ok) {
+      box.textContent = "HTTP " + res.status + "：" + (data.detail || "未知错误");
+      return;
+    }
+    box.textContent = "";
+    if (!data.items.length) {
+      box.textContent = "队列是空的" + (data.total ? "（总数 " + data.total + "？）" : "");
+      return;
+    }
+
+    const head = document.createElement("div");
+    head.className = "why";
+    head.textContent = "待处理 " + data.total + " 条，显示最近 " + data.items.length + " 条";
+    box.appendChild(head);
+
+    for (const item of data.items) {
+      const card = document.createElement("div");
+      card.className = "rev " + item.category;
+
+      const qText = document.createElement("div");
+      qText.textContent = "「" + item.question + "」";
+      card.appendChild(qText);
+
+      const why = document.createElement("div");
+      why.className = "why";
+      why.textContent = (REV_LABEL[item.category] || item.category) + " · " + item.note;
+      card.appendChild(why);
+
+      const done = document.createElement("button");
+      done.className = "ghost";
+      done.textContent = "已处理";
+      done.addEventListener("click", async () => {
+        done.disabled = true;
+        try {
+          const r = await fetch("/api/reviews/" + item.id + "/done", {
+            method: "POST",
+            headers: adminHeaders()
+          });
+          const j = await r.json();
+          if (!r.ok) {
+            why.textContent = "HTTP " + r.status + "：" + (j.detail || "未知错误");
+            done.disabled = false;
+            return;
+          }
+          card.remove();
+        } catch (err) {
+          why.textContent = "请求失败：" + err.message;
+          done.disabled = false;
+        }
+      });
+      card.appendChild(done);
+      box.appendChild(card);
+    }
+  } catch (err) {
+    box.textContent = "请求失败：" + err.message;
+  }
+}
+
+sendBtn.addEventListener("click", send);
+q.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    send();
+  }
+});
+document.getElementById("confirm").addEventListener("click", confirmRefund);
+document.getElementById("loadReviews").addEventListener("click", loadReviews);
+document.getElementById("clear").addEventListener("click", () => {
+  messages.length = 0;
+  log.innerHTML = "";
+  q.focus();
+});
+
+const samplesBox = document.getElementById("samples");
+for (const s of SAMPLES) {
+  const btn = document.createElement("button");
+  btn.textContent = s;
+  btn.addEventListener("click", () => {
+    q.value = s;
+    send();
+  });
+  samplesBox.appendChild(btn);
+}
+
+addBubble("bot", "您好，我是售后客服助手。可以问我退货、运费、保修这些政策，也可以查订单、发起退款。");
+q.focus();
+</script>
+</body>
+</html>

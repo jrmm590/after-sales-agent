@@ -84,6 +84,14 @@
 
 **谁来兜底。** 三层：工具层不抛异常 → 循环层超 3 轮强制转人工 → 接口层模型调不通返 502。底线永远是转人工，不能是白屏。
 
+还有一层容易漏：`with_structured_output` 走的是函数调用，模型偶尔**根本不吐那个函数**——这时 LangChain 返回 `None`，**不抛异常**。不判空就是 `AttributeError` 冒到接口层变成 502，用户看到的是「服务出错」而不是「答不了」。实测约二十次中一次，真踩到了。
+
+同一个坑还有第二种形态：模型吐了函数，但字段类型不对（该给数组给了 `null`），这时 LangChain 抛 `pydantic.ValidationError`，照样冒成 502。所以这两类一起收进 `llm.call_structured()`：命中就重试一次（是抖动，不是资料不够，一次没吐就拒答等于把能答的问题说成答不了），两次都不行返回 `None`，由调用方决定降级成什么——回答模型降成拒答、重排降成 BM25 顺序、意图分类降成 knowledge，三处答案不一样，所以兜底只负责「挡住并重试」，不负责替它们决定。**但网络错误和没配 key 一律往外抛**：吞成 `None` 就是把「服务坏了」伪装成「这个问题我答不了」，用户会一直换问法试，怎么试都是错。
+
+前端也分档，不是一句「服务出错」了事（`static/index.html` 的 `showFailure`）：503 说「服务暂时不可用」且**不给重试按钮**（重试一百次也是错的），也不把服务端的 `detail` 显示给用户——那句写的是「.env 里没填 key」，属于给开发看的话，甩给用户只会让人一头雾水；502/超时/断连给「重试这句」+「转人工客服」，422 明确写是页面自己的 bug。另外两个细节：`fetch` 带 90 秒 `AbortController` 上限，否则请求挂住时气泡会永远停在「正在处理…」；失败的这轮**不进 history**，只有成功答过的才记账，不然是让后面的模型以为聊过。
+
+**回答格式。** 前端只按纯文本渲染（`white-space: pre-wrap`），markdown 符号会原样露出来。所以格式规范抽成一份常量（`llm.ANSWER_FORMAT`），RAG 和工具循环两个提示词共用——写两遍迟早走样。另外工具循环每轮都把一句格式提醒贴在最后一条消息后面（`[*messages, SystemMessage(FORMAT_REMINDER)]`，不并进 messages 免得越攒越多）：长对话里 system prompt 已经被几千 token 的历史挤出注意力范围，而**历史里旧回答的格式会反过来教模型**，指令打不过上下文里的示例。
+
 **重复调用怎么办。** 只读工具天然幂等，调两次只是浪费一次查询。写操作用**条件更新**挡——把「查状态」和「改状态」合成一条语句，让数据库自己保证只有一个请求能抢到：
 
 ```sql
@@ -141,25 +149,49 @@ uv sync
 
 # 2. 配环境变量
 cp .env.example .env
-# 填 MYSQL_PASSWORD 和 DEEPSEEK_API_KEY
+# 填 MYSQL_PASSWORD、DEEPSEEK_API_KEY、ADMIN_TOKEN
 
 # 3. 建库（表由服务启动时自动建）
 mysql -u root -p -e "CREATE DATABASE after_sales CHARACTER SET utf8mb4;"
 
-# 4. 把 data/ 下的政策文档切块入库
-uv run python -m app.ingest
-
-# 5. 灌几条演示订单（查订单工具要用）
-uv run python -m app.seed
-
-# 6. 起服务
+# 4. 起服务
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
 打开 <http://127.0.0.1:8000/docs> 看交互式接口文档。
 
-改完 `data/*.md` 要重跑第 4 步；服务里的索引缓存最多 `KB_INDEX_TTL_SECONDS` 秒后自动更新，
+知识库和演示订单不用手动灌：服务启动时发现 `kb_chunks` / `orders` 是空表会自动补。
+手动命令留着是给另外两种情况用的：
+
+```bash
+# 改完 data/*.md 之后：先清掉这份文档的旧块，再写入新的
+uv run python -m app.ingest
+
+# 把订单重置回演示状态，比如退完款想再演示一遍
+uv run python -m app.seed
+```
+
+改完 `data/*.md` 重跑导入之后，服务里的索引缓存最多 `KB_INDEX_TTL_SECONDS` 秒后自动更新，
 想立刻生效就重启服务。
+
+---
+
+## 部署（Docker Compose）
+
+```bash
+docker compose up -d --build
+```
+
+- 聊天页 <http://127.0.0.1:8000/>，接口文档 <http://127.0.0.1:8000/docs>
+- MySQL 跑在容器里，不占宿主机 3306；数据在 `mysql_data` 卷里，`docker compose down` 不会丢
+- 表由服务启动时自动建，空库会自动补知识库和演示订单
+
+`docker-compose.yml` 直接读 `.env`：`MYSQL_PASSWORD` 既是应用连库的密码，也是容器里 root 的密码；
+`MYSQL_HOST` 会被覆盖成服务名 `db`，所以 `.env` 里写 `127.0.0.1` 不用改。
+`.env` 写在 `.dockerignore` 里：密钥不进镜像，只在容器启动时注入。
+
+没配 `ADMIN_TOKEN` 时，确认退款和人工审核队列两个接口一律 403（fail-closed），
+演示前先在 `.env` 里填一个。
 
 ---
 
@@ -237,6 +269,7 @@ uv run uvicorn app.main:app --reload --port 8000
 | `KB_INDEX_TTL_SECONDS` | 300 | 检索索引在内存里缓存多久 |
 | `KB_RECALL_K` | 10 | 宽召回给重排多少候选块 |
 | `RERANK_ENABLED` | true | 关掉就退回「BM25 直接取前 3」，用来对比效果 |
+| `ADMIN_TOKEN` | 空 | 确认退款、看审核队列要带 `X-Admin-Token`；留空这两个接口一律 403 |
 
 ---
 
@@ -249,7 +282,7 @@ app/
   schemas.py     请求 / 响应格式
   config.py      读 .env
   db.py          连接池、Session、建表基类
-  models.py      kb_chunks / orders / refund_requests 三张表
+  models.py      kb_chunks / orders / refund_requests / review_tasks 四张表
   intent.py      意图分类
   retrieval.py   切分 → 分词 → BM25 → 索引缓存
   rerank.py      大模型重排
@@ -257,11 +290,15 @@ app/
   agent.py       工具调用循环
   tools.py       工具定义 + 执行 + 失败兜底
   refund.py      退款业务：发起申请 / 用户确认（工具和接口都调它）
-  llm.py         唯一 import 模型 SDK 的文件，换模型只改这里
+  llm.py         唯一 import 模型 SDK 的文件，换模型只改这里；结构化输出的兜底也在这
   ingest.py      把 data/ 下的文档切块入库
   seed.py        灌演示订单（已存在的会重置回演示状态）
+  bootstrap.py   服务启动时补数据：空表才灌，有数据就不动
+  security.py    日志脱敏、提示词注入识别
+  review.py      人工审核队列：敏感问题和疑似注入落这里
 data/            售后政策.md
-tests/           69 个测试，不连数据库、不调真模型
+static/          index.html，一个文件的聊天页（含失败分档提示与重试）
+tests/           118 个测试，不连数据库、不调真模型
 eval_set.py      30 条评测问题
 eval_retrieval.py  三方案对比
 ```
@@ -272,7 +309,7 @@ eval_retrieval.py  三方案对比
 
 ```bash
 uv run pytest -q
-# 69 passed
+# 118 passed
 ```
 
 测试只验「编排逻辑对不对」，不验「模型聪不聪明」：
@@ -282,7 +319,7 @@ uv run pytest -q
 
 ## 已知局限
 
-- **会话没有服务端状态。** `history` 由客户端每次带上，服务端不存；而且没有条数上限，恶意客户端可以塞几万条把 token 撑爆。
+- **会话没有服务端状态。** `history` 由客户端每次带上，服务端不存。上限是 20 条 × 2000 字，超了直接 422；更狠的做法是服务端存会话 + 按用户限流。
 - **意图分类和 RAG 只看当前问题。** 政策类问题没接历史，因为单轮就够；闲聊和物流类接了。
 - **查订单不校验订单属于谁。** 演示数据没有登录态，真上线必须有——否则知道订单号就能查别人的订单、甚至发起退款。
 - **退款只是状态机，没有接真实支付渠道。** 确认之后没有调支付接口退钱。

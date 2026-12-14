@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import tools
-from app.llm import get_tool_model
+from app.llm import ANSWER_FORMAT, FORMAT_REMINDER, get_tool_model
 from app.schemas import ChatMessage, ChatOut
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,9 @@ AGENT_PROMPT = """你是电商售后客服助手，可以调用工具查询订�
 4. 工具返回以「错误：」开头的内容时，把原因用大白话告诉用户，不要把「错误」字样直接甩给用户。
 5. 工具说不能退、查不到，就照实说，不要编。
 6. 问题跟订单无关（比如问退货怎么操作），直接告诉他去「我的订单」页面操作，或联系人工客服。
-7. 用中文，语气像真人客服，简短。"""
+7. 用中文，语气像真人客服，简短。
+
+""" + ANSWER_FORMAT
 
 FALLBACK = "订单查询没能在规定时间内完成，请联系人工客服帮您处理。"
 
@@ -63,7 +65,10 @@ async def run(
     messages.append(HumanMessage(question))
 
     for round_no in range(1, MAX_ROUNDS + 1):
-        reply = await model.ainvoke(messages)
+        # 格式提醒每轮都贴在最后一条消息后面，不并进 messages（否则会越攒越多）。
+        # 长对话里它必须紧挨着最新的内容：system prompt 在最前面，
+        # 早就被几千 token 的历史和工具结果挤出注意力范围了。
+        reply = await model.ainvoke([*messages, SystemMessage(FORMAT_REMINDER)])
         messages.append(reply)
 
         if not reply.tool_calls:

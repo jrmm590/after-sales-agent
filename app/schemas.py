@@ -3,6 +3,7 @@
 Field 里的约束由 FastAPI 自动校验，不合法直接返回 422，不用自己写判断。
 """
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -40,7 +41,10 @@ class ChatIn(BaseModel):
     top_k: int = Field(3, ge=1, le=10, description="检索几块资料给模型看")
     history: list[ChatMessage] = Field(
         default_factory=list,
-        description="之前的对话，最新的在最后。查订单时必带，见 agent.py",
+        # 单条 content 有 2000 字上限，但以前没限制条数：客户端塞 500 条
+        # 就是 100 万字，一次请求把 token 烧光。条数和单条都得限
+        max_length=20,
+        description="之前的对话，最新的在最后，最多 20 条。查订单时必带，见 agent.py",
     )
 
 
@@ -62,7 +66,7 @@ class ChatOut(BaseModel):
     """
 
     question: str
-    intent: str = Field(description="chitchat / logistics / knowledge")
+    intent: str = Field(description="chitchat / logistics / knowledge / sensitive")
     answered: bool
     answer: str | None = None
     reason: str | None = None
@@ -101,3 +105,20 @@ class RefundConfirmOut(BaseModel):
     ok: bool
     message: str
     request_no: str | None = None
+
+
+class ReviewItem(BaseModel):
+    """审核队列里的一条。"""
+
+    id: int
+    question: str
+    category: str = Field(description="sensitive / injection")
+    note: str
+    status: str
+    created_at: datetime
+    handled_at: datetime | None = None
+
+
+class ReviewListOut(BaseModel):
+    total: int = Field(description="还是 pending 的总数，不只是这次返回的条数")
+    items: list[ReviewItem]

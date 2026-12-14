@@ -5,7 +5,7 @@
 
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app import agent
 from app.schemas import ChatMessage
@@ -150,3 +150,35 @@ async def test_历史记录会进消息里(monkeypatch):
     assert [m.content for m in first if isinstance(m, AIMessage)] == [
         "请提供您的订单号"
     ]
+
+
+# ---- 回答格式 ----
+
+async def test_每轮最后都带格式提醒(monkeypatch):
+    """长对话里 system prompt 会被历史挤出注意力范围，提醒必须每轮贴在最后。
+
+    提醒不并进 messages——并进去会越攒越多，每轮都多烧一份 token。
+    """
+    model, _ = setup(
+        monkeypatch,
+        [reply(tool_calls=[call()]), reply("您的耳机已签收。")],
+    )
+    await agent.run(None, "A1001 的快递到哪了")
+
+    assert len(model.seen) == 2
+    for messages in model.seen:
+        last = messages[-1]
+        assert isinstance(last, SystemMessage)
+        assert last.content == agent.FORMAT_REMINDER
+
+    # 提醒只在发出去的那份里，messages 本身不能被污染
+    assert not any(isinstance(m, SystemMessage) and m.content == agent.FORMAT_REMINDER
+                   for m in model.seen[1][:-1])
+
+
+def test_两个提示词共用同一份格式规范():
+    """格式规则只写一份。写两遍的话，改了一边忘了另一边，迟早走样。"""
+    from app.llm import ANSWER_FORMAT, SYSTEM_PROMPT
+
+    assert ANSWER_FORMAT in SYSTEM_PROMPT
+    assert ANSWER_FORMAT in agent.AGENT_PROMPT

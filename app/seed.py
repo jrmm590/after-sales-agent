@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Base, SessionLocal, engine
 from app.models import Order, RefundRequest
@@ -68,26 +69,35 @@ ORDERS = [
 ]
 
 
+async def seed_orders(db: AsyncSession) -> None:
+    """写入 / 重置演示订单。
+
+    已存在的订单会重置回演示状态，所以试过退款之后跑一遍，
+    A1001 就又变回「已签收、可以退」了，方便反复演示。
+    """
+    # 退款申请是演示订单的附属数据，一起清掉，不然重置后的订单还挂着旧申请
+    await db.execute(delete(RefundRequest))
+
+    for data in ORDERS:
+        existing = await db.scalar(
+            select(Order).where(Order.order_id == data["order_id"])
+        )
+        if existing:
+            for field, value in data.items():
+                setattr(existing, field, value)
+            logging.info("%s 已重置", data["order_id"])
+        else:
+            db.add(Order(**data))
+            logging.info("%s 已写入：%s", data["order_id"], data["product"])
+    await db.commit()
+
+
 async def main() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     async with SessionLocal() as db:
-        # 退款申请是演示订单的附属数据，一起清掉，不然重置后的订单还挂着旧申请
-        await db.execute(delete(RefundRequest))
-
-        for data in ORDERS:
-            existing = await db.scalar(
-                select(Order).where(Order.order_id == data["order_id"])
-            )
-            if existing:
-                for field, value in data.items():
-                    setattr(existing, field, value)
-                logging.info("%s 已重置", data["order_id"])
-            else:
-                db.add(Order(**data))
-                logging.info("%s 已写入：%s", data["order_id"], data["product"])
-        await db.commit()
+        await seed_orders(db)
 
     await engine.dispose()
     logging.info("订单数据就绪，共 %d 条", len(ORDERS))
