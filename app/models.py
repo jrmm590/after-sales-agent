@@ -115,8 +115,12 @@ class RefundRequest(Base, TimestampMixin):
         DateTime, comment="用户确认时间"
     )
 
-    # 按订单号查待确认的申请是高频操作
-    __table_args__ = (Index("ix_refund_requests_order", "order_id"),)
+    # 查待确认的申请是高频操作：按订单号定位、再按状态过滤。
+    # 联合索引 (order_id, status) 一步到位；只给 order_id 建单列索引的话，
+    # 同一个订单的历史申请全要捞出来逐行比对 status，量大时差一个数量级
+    __table_args__ = (
+        Index("ix_refund_requests_order_status", "order_id", "status"),
+    )
 
     @property
     def request_no(self) -> str:
